@@ -508,11 +508,26 @@ assert(natras->format == GL_RGBA);
 		px = (uint8*)rwMalloc(allocSz, MEMDUR_EVENT | ID_DRIVER);
 		assert(raster->pixels == nil);
 		raster->pixels = px;
-		glReadBuffer(GL_BACK);
-		// Rows are width*3 bytes; the default pack alignment of 4 would
-		// write past the buffer when that is not a multiple of 4.
-		glPixelStorei(GL_PACK_ALIGNMENT, 1);
-		glReadPixels(0, 0, raster->width, raster->height, GL_RGB, GL_UNSIGNED_BYTE, px);
+		{
+			// From the window's own framebuffer, as RGBA: the read every
+			// driver must do. AMD's (21.30 and others) crashed inside a GL_RGB
+			// glReadPixels of the back buffer. Then packed to width*3 rows.
+			GLint prevFbo = 0;
+			glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFbo);
+			bindFramebuffer(0);
+			glReadBuffer(GL_BACK);
+			glPixelStorei(GL_PACK_ALIGNMENT, 4);
+			size_t n = (size_t)raster->width*raster->height;
+			uint8 *rgba = (uint8*)rwMalloc(n*4 + 4, MEMDUR_FUNCTION | ID_DRIVER);
+			glReadPixels(0, 0, raster->width, raster->height, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+			for(size_t i = 0; i < n; i++){
+				px[i*3+0] = rgba[i*4+0];
+				px[i*3+1] = rgba[i*4+1];
+				px[i*3+2] = rgba[i*4+2];
+			}
+			rwFree(rgba);
+			bindFramebuffer((uint32)prevFbo);
+		}
 
 		raster->privateFlags = lockMode;
 		break;
