@@ -794,7 +794,17 @@ readNativeTexture(Stream *stream)
 		size = stream->readU32();
 		if(i < raster->getNumLevels()){
 			data = raster->lock(i, Raster::LOCKWRITE|Raster::LOCKNOFETCH);
-			stream->read8(data, size);
+			// Haumea: the size comes from the file; a broken TXD can say more
+			// than the level holds. Read what fits and skip the rest.
+			uint32 fits = data ? getLevelSize(raster, i) : 0;
+			if(size > fits){
+				stream->read8(data, fits);
+				if(size - fits > 0x7FFFFFFF)
+					stream->seek(0, 2);	// past any real file: it ends here
+				else
+					stream->seek(size - fits);
+			}else
+				stream->read8(data, size);
 			raster->unlock(i);
 		}else
 			stream->seek(size);

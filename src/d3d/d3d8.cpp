@@ -469,6 +469,7 @@ readAsImage(Stream *stream, int32 width, int32 height, int32 depth, int32 format
 			palette[i*4+3] = 0xFF;
 
 	Raster *ras = nil;
+	uint32 capacity = 0;
 
 	for(int i = 0; i < numLevels; i++){
 		uint32 size = stream->readU32();
@@ -480,9 +481,21 @@ readAsImage(Stream *stream, int32 width, int32 height, int32 depth, int32 format
 		}
 
 		// one allocation is enough, first level is largest
-		if(data == nil)
-			data = rwNewT(uint8, size, MEMDUR_FUNCTION | ID_IMAGE);
-		stream->read8(data, size);
+		// Haumea: at least one index per pixel, as the loop below reads them,
+		// and never more than that from a file that says otherwise.
+		if(data == nil){
+			capacity = width*height;
+			data = rwNewT(uint8, capacity, MEMDUR_FUNCTION | ID_IMAGE);
+			memset(data, 0, capacity);
+		}
+		if(size > capacity){
+			stream->read8(data, capacity);
+			if(size - capacity > 0x7FFFFFFF)
+				stream->seek(0, 2);	// past any real file: it ends here
+			else
+				stream->seek(size - capacity);
+		}else
+			stream->read8(data, size);
 
 		if(ras){
 			ras->lock(i, Raster::LOCKWRITE|Raster::LOCKNOFETCH);
@@ -515,6 +528,8 @@ readAsImage(Stream *stream, int32 width, int32 height, int32 depth, int32 format
 			Raster::imageFindRasterFormat(img, format&7, &width, &height, &depth, &newformat);
 			newformat |= format & (Raster::MIPMAP | Raster::AUTOMIPMAP);
 			ras = Raster::create(width, height, depth, newformat);
+			if(ras == nil)
+				break;
 			ras->lock(i, Raster::LOCKWRITE|Raster::LOCKNOFETCH);
 		}
 
@@ -564,6 +579,10 @@ readNativeTexture(Stream *stream)
 		pallength = format & Raster::PAL4 ? 32 : 256;
 		if(!d3d::isP8supported){
 			tex->raster = readAsImage(stream, width, height, depth, format|type, numLevels);
+			if(tex->raster == nil){
+				tex->destroy();
+				return nil;
+			}
 			return tex;
 		}
 	}
@@ -601,7 +620,17 @@ readNativeTexture(Stream *stream)
 		size = stream->readU32();
 		if(i < raster->getNumLevels()){
 			data = raster->lock(i, Raster::LOCKWRITE|Raster::LOCKNOFETCH);
-			stream->read8(data, size);
+			// Haumea: the size comes from the file; a broken TXD can say more
+			// than the level holds. Read what fits and skip the rest.
+			uint32 fits = data ? getLevelSize(raster, i) : 0;
+			if(size > fits){
+				stream->read8(data, fits);
+				if(size - fits > 0x7FFFFFFF)
+					stream->seek(0, 2);	// past any real file: it ends here
+				else
+					stream->seek(size - fits);
+			}else
+				stream->read8(data, size);
 			raster->unlock(i);
 		}else
 			stream->seek(size);
